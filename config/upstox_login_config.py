@@ -9,9 +9,6 @@ class Settings(BaseSettings):
     MYSQL_PASSWORD: str
     MYSQL_DB: str
 
-    # UPSTOX_CLIENT_ID: str
-    # UPSTOX_CLIENT_SECRET: str
-    
     UPSTOX_REDIRECT_URI: str
     UPSTOX_AUTHORIZE_URL: str
     UPSTOX_TOKEN_URL: str

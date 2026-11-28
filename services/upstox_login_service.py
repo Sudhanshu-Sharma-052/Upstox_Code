@@ -97,13 +97,13 @@ class UpstoxLoginService:
             }
 
         try:
-            client_id = payload.upstox_client_id.strip()
-            client_secret = payload.upstox_client_secret.strip()
+            upstox_api_key = payload.upstox_api_key.strip()
+            upstox_api_secret = payload.upstox_api_secret.strip()
 
-            if not client_id or not client_secret:
+            if not upstox_api_key or not upstox_api_secret:
                 return {
                     "message": (
-                        "Upstox Client ID and Client Secret are required"
+                        "Upstox API Key and API Secret are required"
                     )
                 }
 
@@ -112,8 +112,8 @@ class UpstoxLoginService:
                 first_name=payload.first_name.strip(),
                 last_name=payload.last_name.strip(),
                 email=email,
-                upstox_client_id=client_id,
-                upstox_client_secret=client_secret,
+                upstox_api_key=upstox_api_key,
+                upstox_api_secret=upstox_api_secret,
                 password=payload.password.strip()
             )
 
@@ -256,29 +256,29 @@ class UpstoxLoginService:
                 }
 
             # API KEY FROM USERS TABLE
-            client_id = (
-                user.upstox_client_id.strip()
-                if user.upstox_client_id else ""
+            upstox_api_key = (
+                user.upstox_api_key.strip()
+                if user.upstox_api_key else ""
             )
 
-            if not client_id:
+            if not upstox_api_key:
                 return {
                     "success": False,
                     "message": "Upstox API Key is missing"
                 }
 
-            client_id_pattern = (
+            api_key_pattern = (
                 r"^[0-9a-fA-F]{8}-"
                 r"[0-9a-fA-F]{4}-"
                 r"[0-9a-fA-F]{4}-"
                 r"[0-9a-fA-F]{4}-"
                 r"[0-9a-fA-F]{12}$"
             )
-            if not re.fullmatch(client_id_pattern, client_id):
+            if not re.fullmatch(api_key_pattern, upstox_api_key):
                 return {
                     "success": False,
                     "message": (
-                        "Stored Upstox Client ID is invalid. Use the API Key "
+                        "Stored Upstox API Key is invalid. Use the API Key "
                         "from your Upstox Developer App."
                     )
                 }
@@ -341,7 +341,7 @@ class UpstoxLoginService:
 
             # GENERATE AUTHORIZATION URL
             params = {
-                "client_id": client_id,
+                "client_id": upstox_api_key,
                 "redirect_uri": redirect_uri,
                 "response_type": "code",
                 "state": state
@@ -467,12 +467,10 @@ class UpstoxLoginService:
             token_result = UpstoxLoginService.get_token(
                 db=db,
                 upstox_user_id=token.upstox_user_id,
+                force_exchange=True,
             )
 
             if not token_result.get("success"):
-                token.code = None
-                token.state = None
-                db.commit()
                 return token_result
 
             return {
@@ -502,7 +500,8 @@ class UpstoxLoginService:
     @staticmethod
     def get_token(
         db: Session,
-        upstox_user_id: str
+        upstox_user_id: str,
+        force_exchange: bool = False,
     ):
 
         try:
@@ -551,7 +550,7 @@ class UpstoxLoginService:
             )
 
             if (
-                not token.code
+                not force_exchange
                 and access_token_row
                 and access_token_row.access_token
                 and access_token_row.token_expiry_at
@@ -578,7 +577,7 @@ class UpstoxLoginService:
 
             auth_code = token.code
 
-            # GET CLIENT ID AND SECRET FROM USERS TABLE
+            # GET API KEY AND SECRET FROM USERS TABLE
 
             user = (
                 db.query(User)
@@ -594,20 +593,20 @@ class UpstoxLoginService:
                     "message": "User not found"
                 }
 
-            client_id = (
-                user.upstox_client_id.strip()
-                if user.upstox_client_id else ""
+            upstox_api_key = (
+                user.upstox_api_key.strip()
+                if user.upstox_api_key else ""
             )
 
-            client_secret = (
-                user.upstox_client_secret.strip()
-                if user.upstox_client_secret else ""
+            upstox_api_secret = (
+                user.upstox_api_secret.strip()
+                if user.upstox_api_secret else ""
             )
 
-            if not client_id or not client_secret:
+            if not upstox_api_key or not upstox_api_secret:
                 return {
                     "success": False,
-                    "message": "Upstox client ID or client secret is missing"
+                    "message": "Upstox API key or API secret is missing"
                 }
 
             # GET SAME REDIRECT URI USED IN LOGIN URL
@@ -634,8 +633,8 @@ class UpstoxLoginService:
 
                     data={
                         "code": auth_code,
-                        "client_id": client_id,
-                        "client_secret": client_secret,
+                        "client_id": upstox_api_key,
+                        "client_secret": upstox_api_secret,
                         "redirect_uri": redirect_uri,
                         "grant_type": "authorization_code"
                     },
@@ -699,9 +698,6 @@ class UpstoxLoginService:
                 }
 
             if actual_upstox_user_id != upstox_user_id:
-                token.code = None
-                token.state = None
-                db.commit()
                 return {
                     "success": False,
                     "message": (
@@ -748,8 +744,6 @@ class UpstoxLoginService:
                     )
                     db.add(access_token_row)
 
-                token.code = None
-                token.state = None
                 db.commit()
 
                 db.refresh(access_token_row)

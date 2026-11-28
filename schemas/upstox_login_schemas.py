@@ -21,12 +21,12 @@ class SignupRequest(BaseModel):
 
     email: EmailStr
 
-    upstox_client_id: str = Field(
+    upstox_api_key: str = Field(
         min_length=1,
         max_length=255
     )
 
-    upstox_client_secret: str = Field(
+    upstox_api_secret: str = Field(
         min_length=1,
         max_length=500
     )
@@ -40,8 +40,8 @@ class SignupRequest(BaseModel):
         "upstox_user_id",
         "first_name",
         "last_name",
-        "upstox_client_id",
-        "upstox_client_secret",
+        "upstox_api_key",
+        "upstox_api_secret",
         "password"
     )
     @classmethod
@@ -54,24 +54,24 @@ class SignupRequest(BaseModel):
 
         return value
 
-    @field_validator("upstox_client_id")
+    @field_validator("upstox_api_key")
     @classmethod
-    def validate_client_id(cls, value: str) -> str:
+    def validate_api_key(cls, value: str) -> str:
 
         value = value.strip()
 
         # Reject Swagger placeholders
         if value.lower() in {
             "string",
-            "your_upstox_client_id",
-            "your_client_id",
+            "your_upstox_api_key",
+            "your_api_key",
             "test"
         }:
             raise ValueError(
                 "Enter the actual Upstox API key, not a placeholder"
             )
 
-        # Validate UUID-style client ID format
+        # Validate UUID-style API key format
         pattern = (
             r"^[0-9a-fA-F]{8}-"
             r"[0-9a-fA-F]{4}-"
@@ -82,22 +82,22 @@ class SignupRequest(BaseModel):
 
         if not re.fullmatch(pattern, value):
             raise ValueError(
-                "Invalid client_id format. Enter the API key from your Upstox Developer App"
+                "Invalid Upstox API key format. Enter the API key from your Upstox Developer App"
             )
 
         return value
 
-    @field_validator("upstox_client_secret")
+    @field_validator("upstox_api_secret")
     @classmethod
-    def validate_client_secret(cls, value: str) -> str:
+    def validate_api_secret(cls, value: str) -> str:
 
         value = value.strip()
 
         # Reject Swagger placeholders
         if value.lower() in {
             "string",
-            "your_upstox_client_secret",
-            "your_client_secret",
+            "your_upstox_api_secret",
+            "your_api_secret",
             "test"
         }:
             raise ValueError(
@@ -106,7 +106,7 @@ class SignupRequest(BaseModel):
 
         if len(value) < 8:
             raise ValueError(
-                "Client secret is too short"
+                "Upstox API secret is too short"
             )
 
         return value
@@ -119,12 +119,12 @@ class UserCredentialsCreate(BaseModel):
         max_length=255
     )
 
-    upstox_client_id: str = Field(
+    upstox_api_key: str = Field(
         min_length=1,
         max_length=255
     )
 
-    upstox_client_secret: str = Field(
+    upstox_api_secret: str = Field(
         min_length=1,
         max_length=500
     )
@@ -140,16 +140,16 @@ class UserCredentialsCreate(BaseModel):
 
         return value
 
-    @field_validator("upstox_client_id")
+    @field_validator("upstox_api_key")
     @classmethod
-    def validate_client_id(cls, value: str) -> str:
+    def validate_api_key(cls, value: str) -> str:
 
         value = value.strip()
 
         if value.lower() in {
             "string",
-            "your_upstox_client_id",
-            "your_client_id",
+            "your_upstox_api_key",
+            "your_api_key",
             "test"
         }:
             raise ValueError(
@@ -166,21 +166,21 @@ class UserCredentialsCreate(BaseModel):
 
         if not re.fullmatch(pattern, value):
             raise ValueError(
-                "Invalid client_id format. Enter the API key from your Upstox Developer App"
+                "Invalid Upstox API key format. Enter the API key from your Upstox Developer App"
             )
 
         return value
 
-    @field_validator("upstox_client_secret")
+    @field_validator("upstox_api_secret")
     @classmethod
-    def validate_client_secret(cls, value: str) -> str:
+    def validate_api_secret(cls, value: str) -> str:
 
         value = value.strip()
 
         if value.lower() in {
             "string",
-            "your_upstox_client_secret",
-            "your_client_secret",
+            "your_upstox_api_secret",
+            "your_api_secret",
             "test"
         }:
             raise ValueError(
@@ -189,7 +189,7 @@ class UserCredentialsCreate(BaseModel):
 
         if len(value) < 8:
             raise ValueError(
-                "Client secret is too short"
+                "Upstox API secret is too short"
             )
 
         return value

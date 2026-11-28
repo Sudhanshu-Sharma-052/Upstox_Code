@@ -40,12 +40,12 @@ class User(Base):
         index=True
     )
 
-    upstox_client_id = Column(
+    upstox_api_key = Column(
         String(255),
         nullable=False
     )
 
-    upstox_client_secret = Column(
+    upstox_api_secret = Column(
         String(500),
         nullable=False
     )
