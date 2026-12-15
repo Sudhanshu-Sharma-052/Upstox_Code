@@ -4,6 +4,7 @@ import logging
 from datetime import date
 from pathlib import Path
 from decimal import Decimal
+from tempfile import NamedTemporaryFile
 
 import requests
 
@@ -154,7 +155,10 @@ class InitialDataService:
             margins
         )
 
-        return self.sanitize_for_json(payload)
+        response_payload = self.sanitize_for_json(payload)
+        self.save_initial_data_snapshot(response_payload)
+
+        return response_payload
 
     # --------------------------------------------------
     # LOAD INITIAL DATA JSON TEMPLATE
@@ -279,6 +283,48 @@ class InitialDataService:
             )
 
         return payload
+
+    def save_initial_data_snapshot(self, payload):
+
+        file_path = self.initial_data_file_path()
+        temporary_path = None
+
+        try:
+            with NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=file_path.parent,
+                prefix=f"{file_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                json.dump(
+                    payload,
+                    temporary_file,
+                    ensure_ascii=False,
+                    indent=4,
+                )
+                temporary_file.write("\n")
+                temporary_path = Path(temporary_file.name)
+
+            temporary_path.replace(file_path)
+
+            logger.info(
+                "Initial data snapshot updated: %s",
+                file_path,
+            )
+
+        except (OSError, TypeError, ValueError):
+            logger.exception(
+                "Unable to update initial data snapshot: %s",
+                file_path,
+            )
+
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def initial_data_file_path(self):
 

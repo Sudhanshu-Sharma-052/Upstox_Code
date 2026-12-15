@@ -78,9 +78,138 @@
         let latestCurrentTs = null;
 
         let socket = null;
-        let reconnectTimer = null;
         let pageClosing = false;
-        let feedError = false;
+        let reconnectEnabled = true;
+        let reconnectTimer = null;
+        let heartbeatTimer = null;
+        let heartbeatWatchdogTimer = null;
+        let reconnectDelayMs = 1000;
+        let lastServerActivityAt = 0;
+
+        const heartbeatIntervalMs = 15000;
+        const heartbeatTimeoutMs = 60000;
+        const maxReconnectDelayMs = 30000;
+
+        function clearHeartbeatTimers() {
+
+            if (heartbeatTimer) {
+                clearInterval(heartbeatTimer);
+                heartbeatTimer = null;
+            }
+
+            if (heartbeatWatchdogTimer) {
+                clearInterval(heartbeatWatchdogTimer);
+                heartbeatWatchdogTimer = null;
+            }
+        }
+
+        function scheduleReconnect(delayMs = reconnectDelayMs) {
+
+            if (pageClosing || !reconnectEnabled || reconnectTimer) {
+                return;
+            }
+
+            reconnectTimer = setTimeout(function () {
+
+                reconnectTimer = null;
+                connectWebSocket();
+
+            }, delayMs);
+
+            reconnectDelayMs = Math.min(
+                reconnectDelayMs * 2,
+                maxReconnectDelayMs
+            );
+        }
+
+        function restartWebSocket(message) {
+
+            if (pageClosing || !reconnectEnabled) {
+                return;
+            }
+
+            const staleSocket = socket;
+            socket = null;
+            clearHeartbeatTimers();
+
+            statusElement.textContent = "WebSocket: " + message;
+
+            if (
+                staleSocket &&
+                (
+                    staleSocket.readyState === WebSocket.OPEN ||
+                    staleSocket.readyState === WebSocket.CONNECTING
+                )
+            ) {
+                staleSocket.close(4000, "Reconnecting after heartbeat check");
+            }
+
+            scheduleReconnect(0);
+        }
+
+        function sendHeartbeat(currentSocket) {
+
+            if (
+                socket !== currentSocket ||
+                currentSocket.readyState !== WebSocket.OPEN
+            ) {
+                return;
+            }
+
+            try {
+                currentSocket.send(JSON.stringify({
+                    type: "heartbeat",
+                    sentAt: Date.now(),
+                }));
+            } catch (error) {
+                console.warn("WebSocket heartbeat failed:", error);
+                restartWebSocket("Heartbeat failed | Reconnecting...");
+            }
+        }
+
+        function startHeartbeat(currentSocket) {
+
+            clearHeartbeatTimers();
+            lastServerActivityAt = Date.now();
+            sendHeartbeat(currentSocket);
+
+            heartbeatTimer = setInterval(function () {
+                sendHeartbeat(currentSocket);
+            }, heartbeatIntervalMs);
+
+            heartbeatWatchdogTimer = setInterval(function () {
+                if (
+                    socket === currentSocket &&
+                    Date.now() - lastServerActivityAt >= heartbeatTimeoutMs
+                ) {
+                    restartWebSocket(
+                        "Heartbeat timed out | Reconnecting..."
+                    );
+                }
+            }, heartbeatIntervalMs);
+        }
+
+        function ensureConnectionAfterResume() {
+
+            if (pageClosing || !reconnectEnabled) {
+                return;
+            }
+
+            if (
+                !socket ||
+                socket.readyState === WebSocket.CLOSING ||
+                socket.readyState === WebSocket.CLOSED
+            ) {
+                connectWebSocket();
+                return;
+            }
+
+            if (Date.now() - lastServerActivityAt >= heartbeatTimeoutMs) {
+                restartWebSocket(
+                    "Connection expired during sleep | Reconnecting..."
+                );
+            }
+        }
 
         function connectWebSocket() {
 
@@ -115,12 +244,17 @@
             // WebSocket connection opened
             currentSocket.onopen = function () {
 
+                reconnectDelayMs = 1000;
+                startHeartbeat(currentSocket);
+
                 statusElement.textContent =
                     "WebSocket: Connected to Backend";
             };
 
             // Receive continuous market data
             currentSocket.onmessage = function (event) {
+
+                lastServerActivityAt = Date.now();
 
                 let data;
 
@@ -131,8 +265,17 @@
                     return;
                 }
 
+                if (data.type === "heartbeat") {
+                    return;
+                }
+
                 // Connection status
                 if (data.type === "connection") {
+
+                    if (data.status === "closed") {
+                        reconnectEnabled = false;
+                        clearHeartbeatTimers();
+                    }
 
                     statusElement.textContent =
                         "WebSocket: " + data.message;
@@ -152,10 +295,13 @@
                 // Error message
                 if (data.type === "error" || data.success === false) {
 
+                    if (data.status === "closed") {
+                        reconnectEnabled = false;
+                        clearHeartbeatTimers();
+                    }
+
                     const errorMessage =
                         data.message || data.detail || "Market data connection failed.";
-
-                    feedError = true;
 
                     statusElement.textContent =
                         "WebSocket Error: " + errorMessage;
@@ -214,30 +360,25 @@
                 }
 
                 socket = null;
+                clearHeartbeatTimers();
 
-                if (feedError) {
+                if (pageClosing || !reconnectEnabled) {
+                    statusElement.textContent =
+                        "WebSocket: Closed";
                     return;
                 }
 
                 statusElement.textContent =
                     "WebSocket: Disconnected | Reconnecting...";
 
-                if (!pageClosing && !reconnectTimer) {
-
-                    reconnectTimer = setTimeout(function () {
-
-                        reconnectTimer = null;
-
-                        connectWebSocket();
-
-                    }, 3000);
-                }
+                scheduleReconnect();
             };
         }
 
         window.addEventListener("pagehide", function () {
 
             pageClosing = true;
+            clearHeartbeatTimers();
 
             if (reconnectTimer) {
                 clearTimeout(reconnectTimer);
@@ -257,17 +398,27 @@
             }
         });
 
-        // Route locally opened files through FastAPI so the page can use its
-        // saved login token and the same origin as the WebSocket feed.
-        if (!dashboardPath) {
-            statusElement.textContent =
-                "Opening live dashboard on the local server...";
-            window.location.replace(
-                `${backendBaseUrl}/api/upstox/index-data/dashboard/current`
-            );
-        } else {
-            connectWebSocket();
-        }
+        window.addEventListener("pageshow", function (event) {
+
+            if (event.persisted) {
+                pageClosing = false;
+                reconnectEnabled = true;
+                connectWebSocket();
+            }
+        });
+
+        window.addEventListener("online", ensureConnectionAfterResume);
+
+        document.addEventListener("visibilitychange", function () {
+
+            if (!document.hidden) {
+                setTimeout(ensureConnectionAfterResume, 0);
+            }
+        });
+
+        // A file opened directly from the folder connects to the saved
+        // session through the local backend, without navigating away.
+        connectWebSocket();
 
     </script>
 

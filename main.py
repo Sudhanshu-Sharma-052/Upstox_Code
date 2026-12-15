@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -6,7 +6,7 @@ from database.database import SessionLocal
 from database.init_db import init_db
 from models.upstox_user_login import AccessToken
 
-from api.routes.websocket_market_data_routes import router as market_data_router
+from api.routes.websocket_data_routes import router as market_data_router
 
 
 from api.routes.upstox_login_routes import (
@@ -23,6 +23,10 @@ from api.routes.account_funds_payments_routes import (
 
 from api.routes.order_trading_routes import (
     router as order_trading_router
+)
+
+from api.routes.portfolio_routes import (
+    router as portfolio_router
 )
 
 
@@ -53,6 +57,14 @@ from api.routes.backend_table_routes import (
 app = FastAPI(
     title="Upstox API"
 )
+
+
+@app.get(
+    "/.well-known/appspecific/com.chrome.devtools.json",
+    include_in_schema=False,
+)
+def chrome_devtools_probe():
+    return Response(status_code=204)
 
 
 @app.on_event("startup")
@@ -97,6 +109,8 @@ app.include_router(account_funds_router)
 app.include_router(account_funds_payments_router)
 
 app.include_router(order_trading_router)
+
+app.include_router(portfolio_router)
 
 app.include_router(gtt_order_router)
 

@@ -14,5 +14,4 @@ class WebsocketMarketDataSettings(BaseSettings):
         extra="ignore",
     )
 
-
 websocket_market_data_settings = WebsocketMarketDataSettings()

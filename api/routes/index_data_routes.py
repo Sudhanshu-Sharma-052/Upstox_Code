@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from database.dependencies import get_db
 from services.index_data_service import IndexDataService
-from services.websocket_market_data_service import (
+from services.websocket_data_service import (
     WebsocketMarketDataService,
 )
 
