@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from google.protobuf.json_format import MessageToDict
 
 from config.websocket_data_config import (
-    websocket_market_data_settings,
+    websocket_data_settings,
 )
 
 from models.upstox_user_login import AccessToken, IST
@@ -86,7 +86,7 @@ class WebsocketMarketDataService:
 
         async with httpx.AsyncClient(timeout=20.0) as client:
             response = await client.get(
-                websocket_market_data_settings.UPSTOX_MARKET_DATA_AUTHORIZE_URL,
+                websocket_data_settings.UPSTOX_MARKET_DATA_AUTHORIZE_URL,
                 headers=headers,
             )
 
