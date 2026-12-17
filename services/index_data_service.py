@@ -1,5 +1,6 @@
 
 import asyncio
+from copy import deepcopy
 import json
 import logging
 import threading
@@ -30,7 +31,93 @@ CONNECTION_LOG_LOCK = threading.Lock()
 CLOSED_CONNECTION_USERS = set()
 
 
+class IndexMarketDataCache:
+    """Keep the latest index values available while the exchanges are closed."""
+
+    _lock = threading.RLock()
+    _snapshots = {}
+
+    @classmethod
+    def update(
+        cls,
+        upstox_user_id: str,
+        feeds: dict,
+        current_ts,
+    ):
+        if not feeds:
+            return
+
+        with cls._lock:
+            snapshot = cls._snapshots.setdefault(
+                upstox_user_id,
+                {
+                    "feeds": {},
+                    "currentTs": None,
+                },
+            )
+            snapshot["feeds"].update(deepcopy(feeds))
+
+            if current_ts is not None:
+                snapshot["currentTs"] = current_ts
+
+    @classmethod
+    def get(cls, upstox_user_id: str):
+        with cls._lock:
+            snapshot = cls._snapshots.get(upstox_user_id)
+            return deepcopy(snapshot) if snapshot else None
+
+    @classmethod
+    def clear(cls, upstox_user_id: str):
+        with cls._lock:
+            cls._snapshots.pop(upstox_user_id, None)
+
+
 class IndexDataService:
+
+    @staticmethod
+    def are_all_index_markets_closed(segment_status: dict) -> bool:
+        index_segments = {"NSE_INDEX", "BSE_INDEX"}
+
+        return (
+            index_segments.issubset(segment_status)
+            and all(
+                segment_status[segment] != "NORMAL_OPEN"
+                for segment in index_segments
+            )
+        )
+
+    @staticmethod
+    def has_open_index_market(segment_status: dict) -> bool:
+        return any(
+            status == "NORMAL_OPEN"
+            for status in segment_status.values()
+        )
+
+    @staticmethod
+    async def wait_for_market_open(
+        segment_status: dict,
+        disconnect_task: asyncio.Task,
+        logout_task: asyncio.Task,
+    ) -> str | None:
+        """Keep the browser socket alive until the market-status poll sees an open exchange."""
+
+        while IndexDataService.are_all_index_markets_closed(segment_status):
+            done, _ = await asyncio.wait(
+                {
+                    disconnect_task,
+                    logout_task,
+                },
+                timeout=MARKET_STATUS_POLL_SECONDS,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+
+            if logout_task in done:
+                return "logout"
+
+            if disconnect_task in done:
+                return disconnect_task.result()
+
+        return None
 
     @staticmethod
     def mark_connection_open(upstox_user_id: str):
@@ -66,6 +153,7 @@ class IndexDataService:
         access_token: str,
         segment_status: dict,
         stop_event: asyncio.Event,
+        status_ready_event: asyncio.Event | None = None,
     ):
         headers = {
             "Authorization": f"Bearer {access_token}",
@@ -120,6 +208,9 @@ class IndexDataService:
                     fetch_status("NSE", "NSE_INDEX"),
                     fetch_status("BSE", "BSE_INDEX"),
                 )
+
+                if status_ready_event is not None:
+                    status_ready_event.set()
 
                 try:
                     await asyncio.wait_for(
@@ -251,9 +342,11 @@ class IndexDataService:
         market_status_by_segment = {}
         initial_snapshot_seen = set()
         market_status_stop = asyncio.Event()
+        market_status_ready = asyncio.Event()
         market_status_task = None
         logout_task = None
         logout_detected = False
+        market_session_open = False
         disconnect_task = asyncio.create_task(
             IndexDataService.wait_for_browser_disconnect(
                 websocket,
@@ -301,8 +394,73 @@ class IndexDataService:
                     access_token,
                     market_status_by_segment,
                     market_status_stop,
+                    market_status_ready,
                 )
             )
+
+            cached_snapshot = IndexMarketDataCache.get(upstox_user_id)
+            if cached_snapshot:
+                await send_browser_message({
+                    "type": "cached_market_data",
+                    **cached_snapshot,
+                })
+
+            # When the status endpoint confirms that every index market is
+            # closed, retain the browser socket and cached closing values
+            # instead of opening/reopening an unnecessary Upstox connection.
+            market_status_ready_task = asyncio.create_task(
+                market_status_ready.wait()
+            )
+            done, _ = await asyncio.wait(
+                {
+                    market_status_ready_task,
+                    disconnect_task,
+                    logout_task,
+                },
+                timeout=MARKET_STATUS_POLL_SECONDS + 1,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+
+            if not market_status_ready_task.done():
+                market_status_ready_task.cancel()
+                await asyncio.gather(
+                    market_status_ready_task,
+                    return_exceptions=True,
+                )
+
+            if logout_task in done:
+                logout_detected = True
+                await IndexDataService.send_logout_closed_status(
+                    send_browser_message
+                )
+                return
+
+            if disconnect_task in done:
+                browser_disconnect_reason = disconnect_task.result()
+                return
+
+            if (
+                cached_snapshot
+                and IndexDataService.are_all_index_markets_closed(
+                    market_status_by_segment
+                )
+            ):
+                pause_result = await IndexDataService.wait_for_market_open(
+                    market_status_by_segment,
+                    disconnect_task,
+                    logout_task,
+                )
+
+                if pause_result == "logout":
+                    logout_detected = True
+                    await IndexDataService.send_logout_closed_status(
+                        send_browser_message
+                    )
+                    return
+
+                if pause_result is not None:
+                    browser_disconnect_reason = pause_result
+                    return
 
             # Step 2: Automatically reconnect when Upstox disconnects
             while not browser_disconnected:
@@ -445,6 +603,28 @@ class IndexDataService:
                                     feed_status = market_info.get("segmentStatus", {})
                                     market_status_by_segment.update(feed_status)
 
+                                    if IndexDataService.has_open_index_market(
+                                        market_status_by_segment
+                                    ):
+                                        if not market_session_open:
+                                            # The next live snapshot belongs to a
+                                            # new/open session, so no prior closing
+                                            # values may remain visible in the browser.
+                                            IndexMarketDataCache.clear(upstox_user_id)
+                                            initial_snapshot_seen.clear()
+                                            await send_browser_message({
+                                                "type": "market_session",
+                                                "status": "open",
+                                            })
+                                            market_session_open = True
+                                    elif (
+                                        IndexDataService
+                                        .are_all_index_markets_closed(
+                                            market_status_by_segment
+                                        )
+                                    ):
+                                        market_session_open = False
+
                                     # Upstox sends this status message once per
                                     # connection. It has no index prices to show.
                                     if market_data.get("type") == "market_info":
@@ -473,6 +653,12 @@ class IndexDataService:
                                             continue
 
                                         market_data["feeds"] = visible_feeds
+
+                                        IndexMarketDataCache.update(
+                                            upstox_user_id,
+                                            visible_feeds,
+                                            market_data.get("currentTs"),
+                                        )
 
                                     await send_browser_message(market_data)
 
@@ -557,6 +743,33 @@ class IndexDataService:
                         .send_logout_closed_status(send_browser_message)
                     )
                     break
+
+                if IndexDataService.are_all_index_markets_closed(
+                    market_status_by_segment
+                ):
+                    pause_result = await IndexDataService.wait_for_market_open(
+                        market_status_by_segment,
+                        disconnect_task,
+                        logout_task,
+                    )
+
+                    if pause_result == "logout":
+                        logout_detected = True
+                        browser_disconnected = True
+                        await IndexDataService.send_logout_closed_status(
+                            send_browser_message
+                        )
+                        break
+
+                    if pause_result is not None:
+                        browser_disconnect_reason = pause_result
+                        browser_disconnected = True
+                        break
+
+                    # The market-status poll detected an open exchange. Reconnect
+                    # to Upstox now; the browser socket remained open throughout.
+                    retry_delay = 2
+                    continue
 
                 try:
                     await send_browser_message({

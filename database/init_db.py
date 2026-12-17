@@ -9,6 +9,18 @@ from models.order_trading import OrderTrading
 from models.multi_order_trading import MultiOrderTrading
 from models.gtt_order_model import GTTOrder
 from models.backend_table import BackendTable
+from models.market_historical_data import (
+    MarketHistoricalCandle,
+    MarketIntradayCandle,
+)
+from models.market_quote import (
+    MarketQuoteFull,
+    MarketQuoteLTP,
+    MarketQuoteOHLC,
+    MarketQuoteOptionChain,
+    MarketQuoteOptionContract,
+    MarketQuoteOptionGreek,
+)
 
 _REGISTERED_MODELS = (
     Instrument,
@@ -19,6 +31,14 @@ _REGISTERED_MODELS = (
     MultiOrderTrading,
     GTTOrder,
     BackendTable,
+    MarketHistoricalCandle,
+    MarketIntradayCandle,
+    MarketQuoteFull,
+    MarketQuoteOHLC,
+    MarketQuoteLTP,
+    MarketQuoteOptionGreek,
+    MarketQuoteOptionContract,
+    MarketQuoteOptionChain,
 )
 
 

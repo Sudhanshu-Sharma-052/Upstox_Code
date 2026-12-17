@@ -82,12 +82,9 @@
         let reconnectEnabled = true;
         let reconnectTimer = null;
         let heartbeatTimer = null;
-        let heartbeatWatchdogTimer = null;
         let reconnectDelayMs = 1000;
-        let lastServerActivityAt = 0;
 
         const heartbeatIntervalMs = 15000;
-        const heartbeatTimeoutMs = 60000;
         const maxReconnectDelayMs = 30000;
 
         function clearHeartbeatTimers() {
@@ -97,10 +94,6 @@
                 heartbeatTimer = null;
             }
 
-            if (heartbeatWatchdogTimer) {
-                clearInterval(heartbeatWatchdogTimer);
-                heartbeatWatchdogTimer = null;
-            }
         }
 
         function scheduleReconnect(delayMs = reconnectDelayMs) {
@@ -170,22 +163,10 @@
         function startHeartbeat(currentSocket) {
 
             clearHeartbeatTimers();
-            lastServerActivityAt = Date.now();
             sendHeartbeat(currentSocket);
 
             heartbeatTimer = setInterval(function () {
                 sendHeartbeat(currentSocket);
-            }, heartbeatIntervalMs);
-
-            heartbeatWatchdogTimer = setInterval(function () {
-                if (
-                    socket === currentSocket &&
-                    Date.now() - lastServerActivityAt >= heartbeatTimeoutMs
-                ) {
-                    restartWebSocket(
-                        "Heartbeat timed out | Reconnecting..."
-                    );
-                }
             }, heartbeatIntervalMs);
         }
 
@@ -201,13 +182,6 @@
                 socket.readyState === WebSocket.CLOSED
             ) {
                 connectWebSocket();
-                return;
-            }
-
-            if (Date.now() - lastServerActivityAt >= heartbeatTimeoutMs) {
-                restartWebSocket(
-                    "Connection expired during sleep | Reconnecting..."
-                );
             }
         }
 
@@ -254,8 +228,6 @@
             // Receive continuous market data
             currentSocket.onmessage = function (event) {
 
-                lastServerActivityAt = Date.now();
-
                 let data;
 
                 try {
@@ -266,6 +238,19 @@
                 }
 
                 if (data.type === "heartbeat") {
+                    return;
+                }
+
+                if (
+                    data.type === "market_session" &&
+                    data.status === "open"
+                ) {
+                    Object.keys(latestFeeds).forEach(function (instrumentKey) {
+                        delete latestFeeds[instrumentKey];
+                    });
+                    latestCurrentTs = null;
+                    marketDataElement.textContent =
+                        "Waiting for current market-session data...";
                     return;
                 }
 
@@ -325,7 +310,12 @@
                         }, null, 2);
 
                     statusElement.textContent =
-                        `WebSocket: Connected | Live indices ` +
+                        `WebSocket: Connected | ` +
+                        `${
+                            data.type === "cached_market_data"
+                                ? "Cached closing indices"
+                                : "Live indices"
+                        } ` +
                         `${Object.keys(latestFeeds).length}/6`;
                 } else {
                     recentMessages.push(data);
@@ -408,6 +398,10 @@
         });
 
         window.addEventListener("online", ensureConnectionAfterResume);
+
+        document.addEventListener("resume", function () {
+            restartWebSocket("Browser resumed | Reconnecting...");
+        });
 
         document.addEventListener("visibilitychange", function () {
 

@@ -6,7 +6,12 @@ from database.database import SessionLocal
 from database.init_db import init_db
 from models.upstox_user_login import AccessToken
 
-from api.routes.websocket_data_routes import router as market_data_router
+from api.routes.websocket_data_routes import router as websocket_data_router
+
+from api.routes.market_historical_data_routes import (
+    router as market_historical_data_router,
+)
+from api.routes.market_quote_routes import router as market_quote_router
 
 
 from api.routes.upstox_login_routes import (
@@ -25,14 +30,14 @@ from api.routes.order_trading_routes import (
     router as order_trading_router
 )
 
+from api.routes.gtt_order_routes import router as gtt_order_router
+
+from api.routes.ipo_orders_routes import router as ipo_orders_router
+
 from api.routes.portfolio_routes import (
     router as portfolio_router
 )
 
-
-from api.routes.gtt_order_routes import router as gtt_order_router
-
-from api.routes.ipo_orders_routes import router as ipo_orders_router
 
 
 from api.routes.instrument_routes import (
@@ -97,12 +102,18 @@ app.add_middleware(
 
 
 
-app.include_router(market_data_router)
+
+app.include_router(backend_table_router)
+
+app.include_router(index_data_router)
+
+app.include_router(initial_data_router)
+
+app.include_router(websocket_data_router)
 
 app.include_router(instrument_router)
 
 app.include_router(upstox_router)
-
 
 app.include_router(account_funds_router)
 
@@ -110,17 +121,17 @@ app.include_router(account_funds_payments_router)
 
 app.include_router(order_trading_router)
 
-app.include_router(portfolio_router)
-
 app.include_router(gtt_order_router)
 
 app.include_router(ipo_orders_router)
 
-app.include_router(index_data_router)
+app.include_router(portfolio_router)
 
-app.include_router(initial_data_router)
+app.include_router(market_historical_data_router)
 
-app.include_router(backend_table_router)
+app.include_router(market_quote_router)
+
+
 
 
 @app.get("/")
