@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 
@@ -39,10 +38,10 @@
             font-size: 13px;
         }
     </style>
+
 </head>
 
 <body>
-
     <h2>Upstox Live Market Data</h2>
 
     <div id="connectionStatus">
@@ -53,368 +52,142 @@
 
     <pre id="marketData">Waiting for market data...</pre>
 
-
     <script>
-
         const dashboardPath = window.location.pathname.match(
             /\/api\/upstox\/index-data\/dashboard\/([^/]+)\/?$/
         );
-
-        const userId = dashboardPath
-            ? decodeURIComponent(dashboardPath[1])
-            : "current";
-
-        const backendBaseUrl = "http://127.0.0.1:8000";
-
-        const statusElement =
-            document.getElementById("connectionStatus");
-
-        const marketDataElement =
-            document.getElementById("marketData");
-
-        const latestFeeds = {};
-        const recentMessages = [];
-        const maxRecentMessages = 20;
+        // Open standalone HTML on the API origin so the browser sends the login cookie.
+        if (!dashboardPath) {
+            window.location.replace("http://127.0.0.1:8000/api/upstox/index-data/dashboard/current");
+        }
+        const userId = dashboardPath && decodeURIComponent(dashboardPath[1]);
+        const wsProtocol =
+            window.location.protocol === "https:" ? "wss:" : "ws:";
+        const backendHost = window.location.host;
+        const statusElement = document.getElementById("connectionStatus");
+        const marketDataElement = document.getElementById("marketData");
+        let latestFeeds = {};
         let latestCurrentTs = null;
-
         let socket = null;
+        let retryTimer = null;
         let pageClosing = false;
-        let reconnectEnabled = true;
-        let reconnectTimer = null;
+        let waitingForLogin = false;
         let heartbeatTimer = null;
-        let reconnectDelayMs = 1000;
+        let lastCheck = Date.now();
 
-        const heartbeatIntervalMs = 15000;
-        const maxReconnectDelayMs = 30000;
-
-        function clearHeartbeatTimers() {
-
-            if (heartbeatTimer) {
-                clearInterval(heartbeatTimer);
-                heartbeatTimer = null;
-            }
-
+        function requireLogin() {
+            waitingForLogin = true;
+            clearTimeout(retryTimer);
+            clearTimeout(heartbeatTimer);
+            latestFeeds = {};
+            latestCurrentTs = null;
+            marketDataElement.textContent = "Waiting for market data...";
+            statusElement.textContent = "Please login first, then refresh this dashboard.";
         }
 
-        function scheduleReconnect(delayMs = reconnectDelayMs) {
-
-            if (pageClosing || !reconnectEnabled || reconnectTimer) {
+        function connectSocket() {
+            if (!dashboardPath || pageClosing || waitingForLogin ||
+                (socket && socket.readyState !== WebSocket.CLOSED)) {
                 return;
             }
-
-            reconnectTimer = setTimeout(function () {
-
-                reconnectTimer = null;
-                connectWebSocket();
-
-            }, delayMs);
-
-            reconnectDelayMs = Math.min(
-                reconnectDelayMs * 2,
-                maxReconnectDelayMs
+            clearTimeout(retryTimer);
+            const current = new WebSocket(
+                `${wsProtocol}//${backendHost}/api/upstox/index-data/feed/${encodeURIComponent(userId)}`
             );
-        }
-
-        function restartWebSocket(message) {
-
-            if (pageClosing || !reconnectEnabled) {
-                return;
-            }
-
-            const staleSocket = socket;
-            socket = null;
-            clearHeartbeatTimers();
-
-            statusElement.textContent = "WebSocket: " + message;
-
-            if (
-                staleSocket &&
-                (
-                    staleSocket.readyState === WebSocket.OPEN ||
-                    staleSocket.readyState === WebSocket.CONNECTING
-                )
-            ) {
-                staleSocket.close(4000, "Reconnecting after heartbeat check");
-            }
-
-            scheduleReconnect(0);
-        }
-
-        function sendHeartbeat(currentSocket) {
-
-            if (
-                socket !== currentSocket ||
-                currentSocket.readyState !== WebSocket.OPEN
-            ) {
-                return;
-            }
-
-            try {
-                currentSocket.send(JSON.stringify({
-                    type: "heartbeat",
-                    sentAt: Date.now(),
-                }));
-            } catch (error) {
-                console.warn("WebSocket heartbeat failed:", error);
-                restartWebSocket("Heartbeat failed | Reconnecting...");
-            }
-        }
-
-        function startHeartbeat(currentSocket) {
-
-            clearHeartbeatTimers();
-            sendHeartbeat(currentSocket);
-
-            heartbeatTimer = setInterval(function () {
-                sendHeartbeat(currentSocket);
-            }, heartbeatIntervalMs);
-        }
-
-        function ensureConnectionAfterResume() {
-
-            if (pageClosing || !reconnectEnabled) {
-                return;
-            }
-
-            if (
-                !socket ||
-                socket.readyState === WebSocket.CLOSING ||
-                socket.readyState === WebSocket.CLOSED
-            ) {
-                connectWebSocket();
-            }
-        }
-
-        function connectWebSocket() {
-
-            if (
-                socket &&
-                (
-                    socket.readyState === WebSocket.OPEN ||
-                    socket.readyState === WebSocket.CONNECTING
-                )
-            ) {
-                return;
-            }
-
-            const protocol =
-                window.location.protocol === "https:" ? "wss:" : "ws:";
-
-            const backendHost = dashboardPath
-                ? window.location.host
-                : new URL(backendBaseUrl).host;
-
-            const wsUrl =
-                `${protocol}//${backendHost}` +
-                `/api/upstox/index-data/feed/${encodeURIComponent(userId)}`;
-
-            statusElement.textContent =
-                "WebSocket: Connecting...";
-
-            const currentSocket = new WebSocket(wsUrl);
-
-            socket = currentSocket;
-
-            // WebSocket connection opened
-            currentSocket.onopen = function () {
-
-                reconnectDelayMs = 1000;
-                startHeartbeat(currentSocket);
-
-                statusElement.textContent =
-                    "WebSocket: Connected to Backend";
+            socket = current;
+            current.onopen = () => {
+                if (socket === current) statusElement.textContent = "WebSocket: Waiting for Upstox feed...";
             };
 
-            // Receive continuous market data
-            currentSocket.onmessage = function (event) {
-
+            current.onmessage = (event) => {
+                if (socket !== current) return;
+                clearTimeout(heartbeatTimer);
                 let data;
-
                 try {
                     data = JSON.parse(event.data);
-                } catch (error) {
-                    console.error("Invalid JSON received:", error);
+                } catch {
                     return;
                 }
 
-                if (data.type === "heartbeat") {
+                if (data.status === "closed" && data.reason !== "server_shutdown") {
+                    requireLogin();
                     return;
                 }
-
-                if (
-                    data.type === "market_session" &&
-                    data.status === "open"
-                ) {
-                    Object.keys(latestFeeds).forEach(function (instrumentKey) {
-                        delete latestFeeds[instrumentKey];
-                    });
+                if (data.type === "market_session") {
+                    latestFeeds = {};
                     latestCurrentTs = null;
-                    marketDataElement.textContent =
-                        "Waiting for current market-session data...";
-                    return;
+                    marketDataElement.textContent = "Waiting for market data...";
                 }
-
-                // Connection status
-                if (data.type === "connection") {
-
-                    if (data.status === "closed") {
-                        reconnectEnabled = false;
-                        clearHeartbeatTimers();
-                    }
-
-                    statusElement.textContent =
-                        "WebSocket: " + data.message;
-
-                    return;
+                if (data.type === "connection" || data.type === "error") {
+                    statusElement.textContent = `WebSocket: ${data.message || data.status}`;
                 }
+                if (!data.feeds) return;
 
-                // Subscription status
-                if (data.type === "subscription") {
-
-                    statusElement.textContent =
-                        "WebSocket: Connected | " + data.message;
-
-                    return;
-                }
-
-                // Error message
-                if (data.type === "error" || data.success === false) {
-
-                    if (data.status === "closed") {
-                        reconnectEnabled = false;
-                        clearHeartbeatTimers();
-                    }
-
-                    const errorMessage =
-                        data.message || data.detail || "Market data connection failed.";
-
-                    statusElement.textContent =
-                        "WebSocket Error: " + errorMessage;
-
-                    console.error("Backend error:", data);
-
-                    return;
-                }
-
-                if (data.feeds && typeof data.feeds === "object") {
-                    Object.assign(latestFeeds, data.feeds);
-
-                    latestCurrentTs =
-                        data.currentTs || latestCurrentTs;
-
-                    marketDataElement.textContent =
-                        JSON.stringify({
-                            type: data.type || "live_feed",
-                            feeds: latestFeeds,
-                            currentTs: latestCurrentTs,
-                        }, null, 2);
-
-                    statusElement.textContent =
-                        `WebSocket: Connected | ` +
-                        `${
-                            data.type === "cached_market_data"
-                                ? "Cached closing indices"
-                                : "Live indices"
-                        } ` +
-                        `${Object.keys(latestFeeds).length}/6`;
-                } else {
-                    recentMessages.push(data);
-
-                    if (recentMessages.length > maxRecentMessages) {
-                        recentMessages.shift();
-                    }
-
-                    marketDataElement.textContent =
-                        JSON.stringify(recentMessages, null, 2);
-                }
-
-                // Keep latest data visible
-                marketDataElement.scrollTop =
-                    marketDataElement.scrollHeight;
+                statusElement.textContent = "WebSocket: Connected";
+                Object.assign(latestFeeds, data.feeds);
+                latestCurrentTs = data.currentTs ?? latestCurrentTs;
+                marketDataElement.textContent = JSON.stringify({
+                    feeds: latestFeeds,
+                    currentTs: latestCurrentTs,
+                }, null, 2);
             };
 
-            // WebSocket error
-            currentSocket.onerror = function (error) {
-
-                console.error("WebSocket error:", error);
-
-                statusElement.textContent =
-                    "WebSocket: Connection Error";
-            };
-
-            // WebSocket disconnected
-            currentSocket.onclose = function () {
-
-                if (socket !== currentSocket) {
+            current.onclose = (event) => {
+                if (pageClosing || socket !== current) return;
+                clearTimeout(heartbeatTimer);
+                if (waitingForLogin) return;
+                if (event.code === 1000 || event.code === 1008 ||
+                    ["logout", "login_required", "token_expired", "token_changed", "authorization_failed"].includes(event.reason)) {
+                    requireLogin();
                     return;
                 }
-
-                socket = null;
-                clearHeartbeatTimers();
-
-                if (pageClosing || !reconnectEnabled) {
-                    statusElement.textContent =
-                        "WebSocket: Closed";
-                    return;
-                }
-
-                statusElement.textContent =
-                    "WebSocket: Disconnected | Reconnecting...";
-
-                scheduleReconnect();
+                statusElement.textContent = "WebSocket: Reconnecting...";
+                retryTimer = setTimeout(connectSocket, 1000);
             };
         }
 
-        window.addEventListener("pagehide", function () {
-
+        window.addEventListener("pagehide", () => {
             pageClosing = true;
-            clearHeartbeatTimers();
-
-            if (reconnectTimer) {
-                clearTimeout(reconnectTimer);
-                reconnectTimer = null;
-            }
-
-            if (socket) {
-                const closingSocket = socket;
-                socket = null;
-
-                if (
-                    closingSocket.readyState === WebSocket.OPEN ||
-                    closingSocket.readyState === WebSocket.CONNECTING
-                ) {
-                    closingSocket.close(1000, "Dashboard closed");
-                }
-            }
+            clearTimeout(retryTimer);
+            clearTimeout(heartbeatTimer);
+            socket?.close(1000, "Dashboard closed");
+            socket = null;
         });
 
-        window.addEventListener("pageshow", function (event) {
+        window.addEventListener("pageshow", () => {
+            pageClosing = false;
+            connectSocket();
+        });
 
-            if (event.persisted) {
-                pageClosing = false;
-                reconnectEnabled = true;
-                connectWebSocket();
+        function checkResume() {
+            if (pageClosing) return;
+            const current = socket;
+            // Let onclose handle closed sockets after checking the logout reason.
+            if (!current) {
+                connectSocket();
+            } else if (current.readyState === WebSocket.OPEN && !waitingForLogin) {
+                clearTimeout(heartbeatTimer);
+                current.send(JSON.stringify({type: "heartbeat"}));
+                heartbeatTimer = setTimeout(() => {
+                    if (socket !== current || waitingForLogin) return;
+                    socket = null;
+                    current.close();
+                    connectSocket();
+                }, 750);
             }
+        }
+        window.addEventListener("online", checkResume);
+        document.addEventListener("visibilitychange", () => {
+            if (!document.hidden) checkResume();
         });
+        setInterval(() => {
+            const now = Date.now();
+            if (now - lastCheck > 3000 && !document.hidden) checkResume();
+            lastCheck = now;
+        }, 500);
 
-        window.addEventListener("online", ensureConnectionAfterResume);
-
-        document.addEventListener("resume", function () {
-            restartWebSocket("Browser resumed | Reconnecting...");
-        });
-
-        document.addEventListener("visibilitychange", function () {
-
-            if (!document.hidden) {
-                setTimeout(ensureConnectionAfterResume, 0);
-            }
-        });
-
-        // A file opened directly from the folder connects to the saved
-        // session through the local backend, without navigating away.
-        connectWebSocket();
-
+        connectSocket();
     </script>
-
 </body>
+
 </html>

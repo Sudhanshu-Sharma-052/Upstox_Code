@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
 
@@ -10,6 +11,11 @@ class Settings(BaseSettings):
     MYSQL_DB: str
 
     UPSTOX_REDIRECT_URI: str
+    UPSTOX_POST_LOGIN_REDIRECT_URI: str
+    UPSTOX_OAUTH_STATE_TTL_SECONDS: int = Field(
+        default=600,
+        ge=1,
+    )
     UPSTOX_AUTHORIZE_URL: str
     UPSTOX_TOKEN_URL: str
     UPSTOX_REQUEST_TOKEN_URL: str

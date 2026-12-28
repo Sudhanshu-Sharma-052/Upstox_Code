@@ -21,6 +21,7 @@ from models.market_quote import (
     MarketQuoteOptionContract,
     MarketQuoteOptionGreek,
 )
+from models.market_information import MarketInformationRecord
 
 _REGISTERED_MODELS = (
     Instrument,
@@ -39,6 +40,7 @@ _REGISTERED_MODELS = (
     MarketQuoteOptionGreek,
     MarketQuoteOptionContract,
     MarketQuoteOptionChain,
+    MarketInformationRecord,
 )
 
 

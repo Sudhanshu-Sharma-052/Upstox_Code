@@ -4,7 +4,6 @@ import logging
 from datetime import datetime
 
 import httpx
-import upstox_client
 import websockets
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -20,7 +19,6 @@ from models.upstox_user_login import AccessToken, IST
 
 from schemas.websocket_data_schemas import (
     MarketDataSubscriptionRequest,
-    PortfolioStreamRequest,
 )
 
 from upstox_client.feeder.proto import MarketDataFeedV3_pb2
@@ -132,6 +130,9 @@ class WebsocketMarketDataService:
         subscription: MarketDataSubscriptionRequest,
         db: Session,
     ):
+        upstox_receive_task = None
+        browser_receive_task = None
+
         try:
             access_token = (
                 WebsocketMarketDataService.get_access_token(
@@ -151,6 +152,11 @@ class WebsocketMarketDataService:
                 ping_timeout=20,
             ) as upstox_ws:
 
+                logger.info(
+                    "Upstox market-data WebSocket connected for user %s",
+                    upstox_user_id,
+                )
+
                 await websocket.send_json({
                     "success": True,
                     "message": "Connected to Upstox Market Data Feed V3",
@@ -164,8 +170,49 @@ class WebsocketMarketDataService:
 
                 await upstox_ws.send(subscription_message)
 
+                # Keep listening to the browser after its initial subscription.
+                # Without this parallel receive, a closed browser tab can remain
+                # invisible to the server while Upstox is not sending a tick.
+                upstox_receive_task = asyncio.create_task(
+                    upstox_ws.recv()
+                )
+                browser_receive_task = asyncio.create_task(
+                    websocket.receive()
+                )
+
                 while True:
-                    raw_message = await upstox_ws.recv()
+                    done, _ = await asyncio.wait(
+                        {
+                            upstox_receive_task,
+                            browser_receive_task,
+                        },
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+
+                    if browser_receive_task in done:
+                        browser_message = browser_receive_task.result()
+
+                        if (
+                            browser_message.get("type")
+                            == "websocket.disconnect"
+                        ):
+                            logger.info(
+                                "Frontend disconnected for user %s",
+                                upstox_user_id,
+                            )
+                            return
+
+                        browser_receive_task = asyncio.create_task(
+                            websocket.receive()
+                        )
+
+                    if upstox_receive_task not in done:
+                        continue
+
+                    raw_message = upstox_receive_task.result()
+                    upstox_receive_task = asyncio.create_task(
+                        upstox_ws.recv()
+                    )
 
                     if isinstance(raw_message, bytes):
                         decoded_data = (
@@ -185,10 +232,16 @@ class WebsocketMarketDataService:
             )
 
         except websockets.ConnectionClosed:
-            logger.info(
-                "Upstox WebSocket closed for user %s",
+            logger.warning(
+                "Upstox WebSocket closed for user %s; closing browser socket "
+                "so it can reconnect",
                 upstox_user_id,
             )
+
+            try:
+                await websocket.close(code=1012)
+            except Exception:
+                pass
 
         except Exception as exc:
             logger.exception(
@@ -202,10 +255,27 @@ class WebsocketMarketDataService:
                     "message": "Market data connection failed",
                     "detail": str(exc),
                 })
+                await websocket.close(code=1011)
             except Exception:
                 pass
-            
-            
-            
-            
+
+        finally:
+            for task in (
+                upstox_receive_task,
+                browser_receive_task,
+            ):
+                if task is not None and not task.done():
+                    task.cancel()
+
+            await asyncio.gather(
+                *(
+                    task
+                    for task in (
+                        upstox_receive_task,
+                        browser_receive_task,
+                    )
+                    if task is not None
+                ),
+                return_exceptions=True,
+            )
 

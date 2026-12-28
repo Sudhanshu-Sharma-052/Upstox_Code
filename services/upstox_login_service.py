@@ -1,9 +1,9 @@
+import hashlib
 import logging
 import re
 import requests
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode, urlsplit
-from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from models.signup_user import User
@@ -30,6 +30,40 @@ def _as_ist_naive(value):
 
 
 class UpstoxLoginService:
+
+    @staticmethod
+    def _configured_redirect_uri():
+        """Return the exact URI registered with the Upstox Developer App."""
+        redirect_uri = settings.UPSTOX_REDIRECT_URI.strip()
+
+        if not redirect_uri:
+            return None, "Redirect URI is missing"
+
+        redirect_parts = urlsplit(redirect_uri)
+        if (
+            redirect_parts.scheme not in {"http", "https"}
+            or not redirect_parts.netloc
+        ):
+            return None, "Redirect URI must be a valid HTTP or HTTPS URL"
+
+        return redirect_uri, None
+
+    @staticmethod
+    def _state_digest(state: str) -> str:
+        """Avoid persisting a usable OAuth state value in the database."""
+        return hashlib.sha256(state.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _state_is_expired(login_record: UpstoxUserLogin) -> bool:
+        issued_at = login_record.updated_at
+        if issued_at is None:
+            return True
+
+        max_age_seconds = settings.UPSTOX_OAUTH_STATE_TTL_SECONDS
+        return _now_ist_naive() > (
+            _as_ist_naive(issued_at)
+            + timedelta(seconds=max_age_seconds)
+        )
 
     # User Signup
 
@@ -229,7 +263,8 @@ class UpstoxLoginService:
     def generate_login_url(
         db: Session,
         upstox_user_id: str,
-        password: str
+        password: str,
+        state: str | None = None,
     ):
         try:
             upstox_user_id = upstox_user_id.strip()
@@ -283,36 +318,19 @@ class UpstoxLoginService:
                     )
                 }
 
-            # REGISTERED REDIRECT URI
-            redirect_uri = settings.UPSTOX_REDIRECT_URI.strip()
-
-            if not redirect_uri:
+            # This may be a frontend route. It must exactly match the URI
+            # registered with the Upstox Developer App.
+            redirect_uri, redirect_uri_error = (
+                UpstoxLoginService._configured_redirect_uri()
+            )
+            if redirect_uri_error:
                 return {
                     "success": False,
-                    "message": "Redirect URI is missing"
-                }
-
-            redirect_parts = urlsplit(redirect_uri)
-            if (
-                redirect_parts.scheme not in {"http", "https"}
-                or not redirect_parts.netloc
-            ):
-                return {
-                    "success": False,
-                    "message": "Redirect URI must be a valid HTTP or HTTPS URL"
-                }
-
-            if redirect_parts.path != "/api/upstox/login/callback":
-                return {
-                    "success": False,
-                    "message": (
-                        "Redirect URI path must be "
-                        "/api/upstox/login/callback"
-                    )
+                    "message": redirect_uri_error
                 }
 
             # GENERATE STATE
-            state = UpstoxLoginManager.generate_state()
+            state = state or UpstoxLoginManager.generate_state()
 
             # SAVE LOGIN RECORD
             token = (
@@ -326,12 +344,12 @@ class UpstoxLoginService:
 
             if token:
                 token.upstox_user_id = upstox_user_id
-                token.state = state
+                token.state = UpstoxLoginService._state_digest(state)
                 token.code = None
             else:
                 token = UpstoxUserLogin(
                     upstox_user_id=upstox_user_id,
-                    state=state,
+                    state=UpstoxLoginService._state_digest(state),
                     code=None
                 )
                 db.add(token)
@@ -379,7 +397,8 @@ class UpstoxLoginService:
     def auth_callback(
         db: Session,
         code: str,
-        state: str
+        state: str,
+        on_login=None,
     ):
         try:
 
@@ -394,12 +413,23 @@ class UpstoxLoginService:
                     "message": "Authorization code or state is missing"
                 }
 
+            if len(code) > 255 or len(state) > 255:
+                return {
+                    "success": False,
+                    "message": "Authorization code or state is invalid"
+                }
+
+            # The raw state only travels between the frontend and Upstox.
+            # The database stores a SHA-256 digest, so it cannot be reused if
+            # a database record is exposed.
+            state_digest = UpstoxLoginService._state_digest(state)
+
             # GET LOGIN RECORD USING STATE
 
             token = (
                 db.query(UpstoxUserLogin)
                 .filter(
-                    UpstoxUserLogin.state == state
+                    UpstoxUserLogin.state == state_digest
                 )
                 .with_for_update()
                 .first()
@@ -412,13 +442,23 @@ class UpstoxLoginService:
 
                 return {
                     "success": False,
-                    "message": "Authorization code expired"
+                    "message": "Authorization state is invalid or expired"
+                }
+
+            if UpstoxLoginService._state_is_expired(token):
+                token.state = None
+                token.code = None
+                db.commit()
+
+                return {
+                    "success": False,
+                    "message": "Authorization state is invalid or expired"
                 }
 
             if token.code is not None:
                 return {
                     "success": False,
-                    "message": "Authorization code already received"
+                    "message": "Authorization code has already been used"
                 }
 
             # SAVE AUTHORIZATION CODE
@@ -428,42 +468,8 @@ class UpstoxLoginService:
             db.commit()
             db.refresh(token)
 
-            # VERIFY SAVED CODE
-
-            saved_row = db.execute(
-                text("""
-                    SELECT
-                        id,
-                        upstox_user_id,
-                        state,
-                        code
-                    FROM upstox_user_login
-                    WHERE upstox_user_id = :upstox_user_id
-                    AND state = :state
-                """),
-                {
-                    "upstox_user_id": token.upstox_user_id,
-                    "state": state
-                }
-            ).mappings().first()
-
-            if (
-                saved_row is None
-                or saved_row["state"] != state
-                or saved_row["code"] != code
-            ):
-                logger.error(
-                    "Callback verification failed for upstox_user_id=%s",
-                    token.upstox_user_id
-                )
-
-                return {
-                    "success": False,
-                    "message": "Database update verification failed"
-                }
-
-            # Exchange the code now so the callback can verify that the
-            # authenticated Upstox account matches the locally registered ID.
+            # Exchange the single-use code now. The saved code blocks a second
+            # callback attempt even if the first token exchange fails.
             token_result = UpstoxLoginService.get_token(
                 db=db,
                 upstox_user_id=token.upstox_user_id,
@@ -471,14 +477,26 @@ class UpstoxLoginService:
             )
 
             if not token_result.get("success"):
-                return token_result
+                logger.warning(
+                    "Upstox token exchange failed for callback state"
+                )
+                return {
+                    "success": False,
+                    "message": "Unable to complete Upstox authentication"
+                }
+
+            # The token is safely stored. Clear the transient state and code,
+            # which makes a subsequent callback for this state invalid.
+            token.state = None
+            token.code = None
+            db.commit()
+
+            if on_login:
+                on_login(token_result["upstox_user_id"], token_result["access_token"])
 
             return {
                 "success": True,
-                "message": "Upstox account ID verified and access token saved successfully",
-                "upstox_user_id": token_result["upstox_user_id"],
-                "state": state,
-                "code": code,
+                "message": "Upstox login successful"
             }
 
         except Exception:
@@ -609,14 +627,14 @@ class UpstoxLoginService:
                     "message": "Upstox API key or API secret is missing"
                 }
 
-            # GET SAME REDIRECT URI USED IN LOGIN URL
-
-            redirect_uri = settings.UPSTOX_REDIRECT_URI.strip()
-
-            if not redirect_uri:
+            # Use the exact same URI that was sent in the authorization URL.
+            redirect_uri, redirect_uri_error = (
+                UpstoxLoginService._configured_redirect_uri()
+            )
+            if redirect_uri_error:
                 return {
                     "success": False,
-                    "message": "Upstox Redirect URI is missing"
+                    "message": redirect_uri_error
                 }
 
             # REQUEST ACCESS TOKEN FROM UPSTOX

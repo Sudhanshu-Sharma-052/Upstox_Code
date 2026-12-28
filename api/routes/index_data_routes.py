@@ -4,16 +4,15 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Request,
+    Response,
     WebSocket,
 )
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from database.dependencies import get_db
-from services.index_data_service import IndexDataService
-from services.websocket_data_service import (
-    WebsocketMarketDataService,
-)
+from services.index_data_service import IndexFeedConnectionManager
 
 
 router = APIRouter(
@@ -29,45 +28,35 @@ DASHBOARD_FILE = (
 )
 
 
+@router.on_event("shutdown")
+async def shutdown_index_feeds():
+    await IndexFeedConnectionManager.shutdown()
+
+
+@router.head("/dashboard/{upstox_user_id}", include_in_schema=False)
 @router.get("/dashboard/{upstox_user_id}")
 def index_dashboard(
+    request: Request,
     upstox_user_id: str,
     db: Session = Depends(get_db),
 ):
     try:
-        if upstox_user_id == "current":
-            upstox_user_id = (
-                WebsocketMarketDataService
-                .get_latest_access_token_user_id(db)
-            )
-
-        # Check whether the user has a saved Upstox access token
-        access_token = WebsocketMarketDataService.get_access_token(
-            upstox_user_id,
-            db,
-        )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=401,
-            detail=str(exc),
-        ) from exc
-
-    if not access_token:
-        raise HTTPException(
-            status_code=401,
-            detail="Upstox login required.",
-        )
-
+        IndexFeedConnectionManager.dashboard_user(db, upstox_user_id, request)
+    except ValueError:
+        return Response("Please login first.", status_code=401, media_type="text/plain",
+                        headers={"Cache-Control": "no-store"})
     if not DASHBOARD_FILE.exists():
         raise HTTPException(
             status_code=404,
             detail="Index dashboard HTML file not found.",
         )
 
-    return FileResponse(
+    response = Response(status_code=204) if request.method == "HEAD" else FileResponse(
         path=str(DASHBOARD_FILE),
         media_type="text/html",
     )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.websocket("/feed/{upstox_user_id}")
@@ -76,7 +65,7 @@ async def index_data_websocket(
     upstox_user_id: str,
     db: Session = Depends(get_db),
 ):
-    await IndexDataService.stream_indices(
+    await IndexFeedConnectionManager.stream_indices(
         websocket=websocket,
         upstox_user_id=upstox_user_id,
         db=db,

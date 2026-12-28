@@ -12,6 +12,9 @@ from api.routes.market_historical_data_routes import (
     router as market_historical_data_router,
 )
 from api.routes.market_quote_routes import router as market_quote_router
+from api.routes.market_information_routes import (
+    router as market_information_router,
+)
 
 
 from api.routes.upstox_login_routes import (
@@ -72,6 +75,16 @@ def chrome_devtools_probe():
     return Response(status_code=204)
 
 
+@app.get("/robots.txt", include_in_schema=False)
+def robots_txt():
+    return Response("User-agent: *\nDisallow: /\n", media_type="text/plain")
+
+
+@app.get("/.well-known/apple-app-site-association", include_in_schema=False)
+def apple_app_site_association_probe():
+    return Response(status_code=204)
+
+
 @app.on_event("startup")
 def startup():
     init_db()
@@ -81,7 +94,7 @@ def startup():
     #     db.query(AccessToken).delete(synchronize_session=False)
     #     db.commit()
     # except Exception:
-    #     db.rollback()
+    #     db.rollback()   
     #     raise
     # finally:
     #     db.close()
@@ -99,8 +112,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
 
 
 app.include_router(backend_table_router)
@@ -130,6 +141,8 @@ app.include_router(portfolio_router)
 app.include_router(market_historical_data_router)
 
 app.include_router(market_quote_router)
+
+app.include_router(market_information_router)
 
 
 
