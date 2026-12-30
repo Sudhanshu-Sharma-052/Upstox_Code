@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Response
+from fastapi.responses import RedirectResponse
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -51,6 +52,7 @@ from api.routes.instrument_routes import (
 from api.routes.index_data_routes import (
     router as index_data_router
 )
+from services.index_data_service import IndexFeedConnectionManager
 
 
 from api.routes.initial_data_routes import (
@@ -65,6 +67,11 @@ from api.routes.backend_table_routes import (
 app = FastAPI(
     title="Upstox API"
 )
+
+
+@app.get("/openapi.json/docs", include_in_schema=False)
+def redirect_openapi_docs():
+    return RedirectResponse(url="/docs", status_code=307)
 
 
 @app.get(
@@ -98,6 +105,11 @@ def startup():
     #     raise
     # finally:
     #     db.close()
+
+
+@app.on_event("startup")
+async def restore_index_feeds():
+    await IndexFeedConnectionManager.restore_active_feeds()
 
 
 app.add_middleware(

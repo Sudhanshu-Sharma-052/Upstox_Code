@@ -385,6 +385,24 @@ class IndexFeedConnectionManager:
     _feeds: dict[str, _SharedIndexFeed] = {}
     _last_rejections = {}
 
+    @classmethod
+    async def restore_active_feeds(cls):
+        def active_tokens():
+            db = SessionLocal()
+            try:
+                rows = db.query(AccessToken).filter(
+                    AccessToken.access_token.isnot(None),
+                    AccessToken.access_token != "",
+                    AccessToken.token_expiry_at > datetime.now(IST).replace(tzinfo=None),
+                ).all()
+                return [(row.upstox_user_id, row.access_token) for row in rows]
+            finally:
+                db.close()
+
+        for user_id, token in await asyncio.to_thread(active_tokens):
+            if user_id and token and token.strip():
+                cls.start(user_id, token)
+
     @staticmethod
     def session_key(user, token):
         signature = hmac.digest(token.encode(), f"index:{user}".encode(), "sha256").hex()
